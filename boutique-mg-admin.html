@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BOUTIQUE MG Admin</title>
+<style>
+:root{color-scheme:light;--bg:#e9edf0;--card:#fff;--ink:#17242e;--line:#c5ced4;--red:#b3261e}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#121a20;--card:#1c2830;--ink:#eef3f6;--line:#354651;--red:#ff8a80}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom);transition:background .35s,color .35s}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;background:linear-gradient(135deg,#0b3a96,#1c6ee8);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 16px 12px}
+h1{font-size:21px}
+main{max-width:640px;margin:auto;padding:16px}
+input,button{font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:6px;padding:11px;width:100%}
+input{margin-bottom:10px}
+button{font-weight:600;cursor:pointer;transition:transform .15s}
+button:active{transform:scale(.95)}
+header button{width:46px;height:46px;padding:0}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.ok,.actif{background:#1759d6;color:#fff;border-color:#1759d6}
+.sup{color:var(--red);margin-top:8px}
+.rang{display:flex;gap:8px;margin-bottom:12px}
+.fiche{background:var(--card);border:2px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px;overflow-wrap:anywhere;animation:monter .4s both}
+.fiche img{width:100%;height:160px;object-fit:cover;border-radius:4px}
+#msg{margin-bottom:10px;font-weight:600}
+@keyframes monter{from{opacity:0;transform:translateY(20px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+svg.verif{width:18px;height:18px;fill:#1759d6;stroke:none;margin-left:4px}svg.verif path{fill:none;stroke:#fff;stroke-width:2.5}
+</style>
+</head>
+<body>
+<header>
+  <h1>BOUTIQUE MG Admin</h1>
+  <button id="theme" aria-label="Changer de thème"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1111 3a7 7 0 0010 10z"/></svg></button>
+</header>
+<main>
+  <p id="msg" role="status"></p>
+  <form id="login">
+    <label for="jeton">Mot de passe administrateur</label>
+    <input id="jeton" type="password" required autocomplete="off">
+    <button class="ok">Se connecter</button>
+  </form>
+  <section id="panneau" hidden>
+    <div class="rang"><button id="tArticles" class="actif"></button><button id="tUsers"></button></div>
+    <input id="q" placeholder="Chercher" aria-label="Chercher">
+    <div class="rang"><button id="maj">Actualiser</button><button id="sortir">Se déconnecter</button></div>
+    <div id="liste"></div>
+  </section>
+</main>
+<script>
+const DB_URL = 'https://boutique-mg-tsiarolucky33-a11y.aws-ap-northeast-1.turso.io/v2/pipeline';
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+let jeton = '', vue = 'articles', articles = [], users = [];
+// Le jeton est chiffré : seul le mot de passe administrateur permet de le lire.
+const COFFRE = {sel:'n+kY0E/zvC1rZr4km3x9Og==', iv:'Z/h5ZKdZfEi43Id/', data:'pNk+Lff9ITBZ5z/EI5fxQbvMGkWcGjfRIwucD9tLYe/thzojvySxQsrP4N2M7JsbirGfk9fOCPmV3Egmo/27OKqrH703skH3KaqKsWBjl+whgfMzhZveA0AJULuRvMj34dCcl06LpXtFOHXNptv9uYzSPV73K7jekkdM13KX3c8oBs15DabMlWHs3uXam0PptQL3ab0w0kS5CVTdRjebW1kS3/rERvLS0RglolpuEWZJrFQCt+idR1q2gR3gpxEw0cGWjdIjnoa+h9XB8EjYAcROaR9E5mwvg4C+0BbKDHbeRva9rz4PO+L4SFN1olkV/tl6C/iu6UWQEVSvpxzd4Ecct9TSgmL/MsYeRYVoBbKQVDfJmOVFwjOLOGeTGYcaSIVVglYAVtEG9ByzyO6cMCkuFjJ+p3P1wcGm1Cfu7f/GcG+4LB6fk27W+yFu4QHCOtBaS3sCmaVNmD54F3Jp/XPfH7Q/YPVyUjL5MA=='};
+const octets = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+async function ouvrir(mdp){
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(mdp), 'PBKDF2', false, ['deriveKey']);
+  const cle = await crypto.subtle.deriveKey({name:'PBKDF2', hash:'SHA-256', salt:octets(COFFRE.sel), iterations:600000}, base, {name:'AES-GCM', length:256}, false, ['decrypt']);
+  return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM', iv:octets(COFFRE.iv)}, cle, octets(COFFRE.data)));
+}
+
+async function sql(requete, args = []){
+  const r = await fetch(DB_URL, {
+    method: 'POST',
+    headers: {Authorization: 'Bearer ' + jeton, 'Content-Type': 'application/json'},
+    body: JSON.stringify({requests: [
+      {type: 'execute', stmt: {sql: requete, args: args.map(v => ({type: 'text', value: String(v)}))}},
+      {type: 'close'}
+    ]})
+  });
+  if (!r.ok) throw new Error(r.status === 401 ? 'Jeton refusé' : 'HTTP ' + r.status);
+  const res = (await r.json()).results[0];
+  if (res.type !== 'ok') throw new Error(res.error.message);
+  const {cols, rows} = res.response.result;
+  return rows.map(l => Object.fromEntries(cols.map((c, i) => [c.name, l[i].value ?? ''])));
+}
+
+const BADGE = '<svg class="verif" viewBox="0 0 24 24" role="img" aria-label="Vérifié"><circle cx="12" cy="12" r="10"/><path d="M7.500 12.500l3 3 6-6.500"/></svg>';
+async function charger(){
+  $('msg').textContent = 'Chargement...';
+  try {
+    await sql('CREATE TABLE IF NOT EXISTS verifies(email TEXT PRIMARY KEY)');
+    articles = await sql('SELECT * FROM articles ORDER BY id DESC');
+    users = await sql('SELECT u.email,u.nom,u.numero,u.lieu, v.email AS verifie FROM users u LEFT JOIN verifies v ON v.email=u.email ORDER BY u.nom');
+    $('login').hidden = true; $('panneau').hidden = false;
+    $('msg').textContent = '';
+    afficher();
+  } catch (e) { $('msg').textContent = 'Erreur : ' + e.message; }
+}
+
+function afficher(){
+  $('tArticles').textContent = 'Annonces (' + articles.length + ')';
+  $('tUsers').textContent = 'Utilisateurs (' + users.length + ')';
+  $('tArticles').classList.toggle('actif', vue === 'articles');
+  $('tUsers').classList.toggle('actif', vue === 'users');
+  const q = $('q').value.toLowerCase();
+  const trouve = t => t.join(' ').toLowerCase().includes(q);
+  $('liste').innerHTML = (vue === 'articles'
+    ? articles.filter(a => trouve([a.titre, a.auteur, a.lieu, a.numero])).map(a => `<div class="fiche">
+        ${a.image ? `<img src="${esc(a.image)}" alt="">` : ''}
+        <h3>${esc(a.titre)} : ${esc(a.prix)} $</h3>
+        <p>${esc(a.description)}</p>
+        <p>${esc(a.lieu)}<br>${esc(a.numero)}<br>${esc(a.auteur)}</p>
+        <button class="sup" data-id="${esc(a.id)}">Supprimer l’annonce</button></div>`)
+    : users.filter(u => trouve([u.nom, u.email, u.numero, u.lieu])).map(u => `<div class="fiche">
+        <h3>${esc(u.nom)}${u.verifie ? BADGE : ''}</h3>
+        <p>${esc(u.email)}<br>${esc(u.numero)}<br>${esc(u.lieu)}</p>
+        <button class="badge" data-id="${esc(u.email)}" data-on="${u.verifie ? 1 : ''}">${u.verifie ? 'Retirer le badge' : 'Donner le badge vérifié'}</button>
+        <button class="sup" data-id="${esc(u.email)}">Supprimer le compte et ses annonces</button></div>`)
+  ).join('') || '<p>Aucun résultat.</p>';
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const mdp = $('jeton').value;
+  $('jeton').value = '';
+  $('msg').textContent = 'Vérification...';
+  try { jeton = await ouvrir(mdp); }
+  catch { $('msg').textContent = 'Mot de passe incorrect'; return; }
+  charger();
+};
+$('tArticles').onclick = () => { vue = 'articles'; afficher(); };
+$('tUsers').onclick = () => { vue = 'users'; afficher(); };
+$('q').oninput = afficher;
+$('maj').onclick = charger;
+$('sortir').onclick = () => location.reload();
+$('theme').onclick = () => {
+  const d = document.documentElement.dataset;
+  d.theme = d.theme === 'dark' ? 'light' : 'dark';
+};
+$('liste').onclick = async e => {
+  const v = e.target.closest('.badge');
+  if (v){
+    v.disabled = true;
+    try {
+      await sql(v.dataset.on ? 'DELETE FROM verifies WHERE email=?' : 'INSERT OR IGNORE INTO verifies(email) VALUES(?)', [v.dataset.id]);
+      await charger();
+    } catch (err) { $('msg').textContent = 'Erreur : ' + err.message; v.disabled = false; }
+    return;
+  }
+  const b = e.target.closest('.sup');
+  if (!b) return;
+  if (!b.dataset.sur){ b.dataset.sur = 1; b.textContent = 'Confirmer la suppression'; return; }
+  b.disabled = true;
+  try {
+    if (vue === 'articles') await sql('DELETE FROM articles WHERE id=?', [b.dataset.id]);
+    else {
+      await sql('DELETE FROM articles WHERE auteur=?', [b.dataset.id]);
+      await sql('DELETE FROM verifies WHERE email=?', [b.dataset.id]);
+      await sql('DELETE FROM users WHERE email=?', [b.dataset.id]);
+    }
+    await charger();
+  } catch (err) { $('msg').textContent = 'Erreur : ' + err.message; b.disabled = false; }
+};
+</script>
+</body>
+</html>
